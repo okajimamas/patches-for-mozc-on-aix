@@ -1,0 +1,69 @@
+Mozc for AIX (unofficial)
+=========================
+
+This is an unofficial AIX port of Mozc, a Japanese input method. It is modified, and it is not
+made, reviewed or supported by the Mozc authors or Google.
+
+The credit for Mozc belongs to Google Inc. and the contributors to Mozc, and to the authors of its
+dictionary data. The changes for AIX were written by Claude Code, the AI coding tool of Anthropic,
+directed by okajimamas. Do not report problems of this package to the Mozc project.
+
+Source
+------
+Upstream:  https://github.com/google/mozc
+           commit 3ad5dc3e78f4104d9ce24ab573eb0767ce87052d
+Changes:   big endian support, AIX support, a GTK 3 input method module, and windows for the
+           settings and the user dictionary (src/aix and src/unix/gtk3 are new). Abseil and
+           Protocol Buffers have small changes for AIX (mozc/aix/third_party.patch).
+The source rpm (mozc-unofficial-*.src.rpm) has the complete modified source.
+The licenses are in /opt/mozc/licenses.
+
+Requirements
+------------
+- AIX 7.3 TL4 (built there; older levels are not tested), 64-bit
+- gtk3-common-unofficial (https://github.com/okajimamas/patches-for-gtk3-on-aix),
+  and the packages of the AIX Toolbox that it requires
+- An application that uses GTK 3 (see below)
+- A Japanese font, such as the one in noto-sans-cjk-jp-fonts-unofficial. This package does not
+  require that package, because other Japanese fonts work, too.
+
+How to use
+----------
+Set this variable before you start the application. Use an ordinary user: Mozc does not work for
+root.
+
+  export GTK_IM_MODULE=mozc
+
+The application must use the GTK in /opt/gtk3-common, or its own copy of GTK 3 whose library members
+have the same names, such as libgtk-3.a(libgtk-3.so.0), and are found first through the library path
+of the application or LIBPATH. With other names the module cannot be loaded, and Japanese input does
+not work in that application.
+If the module is not found, run /opt/gtk3-common/bin/gtk3-common-update-immodules as root, or set
+GTK_IM_MODULE_FILE=/opt/mozc/gtk-3.0/immodules.cache.
+This package does not need LIBPATH.
+
+  Ctrl+Space or Zenkaku/Hankaku   turn Japanese input on or off
+  Ctrl+F12 (while on)             settings
+  Ctrl+F7  (while on)             add a word to the user dictionary
+
+The settings and the user dictionary are also in the menus of the unofficial packages of Xfce and
+PCManFM. Restart these after installing or removing this package. The windows can be started from a
+terminal, too:
+
+  /opt/mozc/mozc_tool                               settings
+  /opt/mozc/mozc_tool --mode=dictionary_tool        user dictionary
+  /opt/mozc/mozc_tool --mode=word_register_dialog   add a word
+
+mozc_server starts by itself and stays for each user. The settings and the user dictionary are in
+~/.config/mozc and are not removed with the package.
+
+Update and removal
+------------------
+Close the applications and stop mozc_server of every user first. A running server does not accept
+new clients after its file has been replaced.
+
+Test
+----
+  /opt/mozc/mozc_aix_smoke_test | diff - /opt/mozc/doc/smoke_test_expected.txt
+
+prints nothing if the conversion works.

@@ -1,0 +1,768 @@
+Support big endian hosts
+
+The data set is always little endian. Reads it with the explicit byte order, or converts it when it
+is loaded.
+
+diff --git a/src/base/bits.h b/src/base/bits.h
+index a7e74932e..3febb9902 100644
+--- a/src/base/bits.h
++++ b/src/base/bits.h
+@@ -259,6 +259,33 @@ inline Iterator StoreUnalignedLittle(const T value, Iterator iter) {
+   return StoreUnaligned<T>(HostToLittle(value), iter);
+ }
+ 
++// An integer (or enum) stored in the little endian byte order. It has the same
++// size and alignment as T and implicitly converts from/to T, so it can be used
++// as a member of the structs that are directly mapped to the data files.
++template <typename T>
++class LittleEndian {
++ public:
++  constexpr LittleEndian() = default;
++  LittleEndian(const T value) : value_(Swap(value)) {}  // NOLINT
++  operator T() const { return Swap(value_); }           // NOLINT
++
++ private:
++  static T Swap(const T value) {
++    if constexpr (std::is_enum_v<T>) {
++      return static_cast<T>(
++          HostToLittle(static_cast<std::underlying_type_t<T>>(value)));
++    } else {
++      return HostToLittle(value);
++    }
++  }
++
++  T value_ = T();
++};
++
++static_assert(sizeof(LittleEndian<uint32_t>) == sizeof(uint32_t));
++static_assert(alignof(LittleEndian<uint32_t>) == alignof(uint32_t));
++static_assert(std::is_trivially_copyable_v<LittleEndian<uint32_t>>);
++
+ namespace bits_internal {
+ 
+ template <typename T, typename Iterator>
+diff --git a/src/base/container/serialized_string_array.cc b/src/base/container/serialized_string_array.cc
+index 4327e0db9..47a939a4a 100644
+--- a/src/base/container/serialized_string_array.cc
++++ b/src/base/container/serialized_string_array.cc
+@@ -45,9 +45,6 @@
+ 
+ namespace mozc {
+ 
+-static_assert(std::endian::native == std::endian::little,
+-              "Little endian is assumed");
+-
+ bool SerializedStringArray::Init(
+     absl::string_view data_aligned_at_4byte_boundary) {
+   if (VerifyData(data_aligned_at_4byte_boundary)) {
+@@ -126,11 +123,11 @@ absl::string_view SerializedStringArray::SerializeToBufferImpl(
+   // image.  Allocate a necessary buffer as uint32_t array.
+   *buffer = std::make_unique<uint32_t[]>((current_offset + 3) / 4);
+ 
+-  (*buffer)[0] = static_cast<uint32_t>(strs.size());
++  (*buffer)[0] = HostToLittle(static_cast<uint32_t>(strs.size()));
+   for (size_t i = 0; i < strs.size(); ++i) {
+     // Fill offset and length.
+-    (*buffer)[2 * i + 1] = offsets[i];
+-    (*buffer)[2 * i + 2] = static_cast<uint32_t>(strs[i].size());
++    (*buffer)[2 * i + 1] = HostToLittle(offsets[i]);
++    (*buffer)[2 * i + 2] = HostToLittle(static_cast<uint32_t>(strs[i].size()));
+ 
+     // Copy string buffer at the calculated offset.  Guarantee that the buffer
+     // is null-terminated.
+diff --git a/src/converter/connector.cc b/src/converter/connector.cc
+index 07070c067..fb786339b 100644
+--- a/src/converter/connector.cc
++++ b/src/converter/connector.cc
+@@ -115,10 +115,10 @@ absl::StatusOr<Metadata> ParseMetadata(const char* connection_data,
+         " bytes expected.  Bytes: '", data, "' (", connection_size, " bytes)"));
+   }
+   Metadata metadata;
+-  metadata.magic = LoadUnaligned<uint16_t>(connection_data);
+-  metadata.resolution = LoadUnaligned<uint16_t>(connection_data + 2);
+-  metadata.rsize = LoadUnaligned<uint16_t>(connection_data + 4);
+-  metadata.lsize = LoadUnaligned<uint16_t>(connection_data + 6);
++  metadata.magic = LoadUnalignedLittle<uint16_t>(connection_data);
++  metadata.resolution = LoadUnalignedLittle<uint16_t>(connection_data + 2);
++  metadata.rsize = LoadUnalignedLittle<uint16_t>(connection_data + 4);
++  metadata.lsize = LoadUnalignedLittle<uint16_t>(connection_data + 6);
+ 
+   if (metadata.magic != kConnectorMagicNumber) {
+     return absl::FailedPreconditionError(absl::StrCat(
+@@ -153,7 +153,7 @@ absl::Span<uint16_t> Connector::Row::RankBitVector::BuildIndex(
+   uint32_t num_bits = 0;
+   for (size_t i = 0; i < rank.size(); ++i) {
+     rank[i] = num_bits;
+-    num_bits += std::popcount(LoadUnaligned<Word>(&data_[sizeof(Word) * i]));
++    num_bits += std::popcount(LoadUnalignedLittle<Word>(&data_[sizeof(Word) * i]));
+   }
+   rank_index_ = rank.data();
+   return index.subspan(rank.size());
+@@ -180,7 +180,7 @@ std::optional<uint16_t> Connector::Row::GetValue(uint16_t index,
+     }
+   } else {
+     value =
+-        LoadUnaligned<uint16_t>(&values_[sizeof(uint16_t) * value_position]);
++        LoadUnalignedLittle<uint16_t>(&values_[sizeof(uint16_t) * value_position]);
+   }
+   return value;
+ }
+@@ -271,11 +271,11 @@ absl::Status Connector::Init(absl::string_view connection_data) {
+     // |ptr| points to here now.  Every uint8_t[] block needs to be aligned at
+     // 32-bit boundary.
+     VALIDATE_SIZE(ptr, 2, "Compact bits size of row ", i, "/", rsize);
+-    const uint16_t compact_bits_size = LoadUnaligned<uint16_t>(ptr);
++    const uint16_t compact_bits_size = LoadUnalignedLittle<uint16_t>(ptr);
+     ptr += 2;
+ 
+     VALIDATE_SIZE(ptr, 2, "Values size of row ", i, "/", rsize);
+-    const uint16_t values_size = LoadUnaligned<uint16_t>(ptr);
++    const uint16_t values_size = LoadUnalignedLittle<uint16_t>(ptr);
+     ptr += 2;
+ 
+     VALIDATE_SIZE(ptr, chunk_bits_size, "Chunk bits of row ", i, "/", rsize);
+@@ -309,7 +309,7 @@ absl::Status Connector::Init(absl::string_view connection_data) {
+     size_t num_chunks = 0;
+     for (size_t offset = 0; offset < chunk_bits_size;
+          offset += sizeof(uint32_t)) {
+-      num_chunks += std::popcount(LoadUnaligned<uint32_t>(chunk_bits + offset));
++      num_chunks += std::popcount(LoadUnalignedLittle<uint32_t>(chunk_bits + offset));
+     }
+     if (num_chunks * kChunkWidth > static_cast<size_t>(compact_bits_size) * 8) {
+       return absl::FailedPreconditionError(absl::StrCat(
+@@ -325,7 +325,7 @@ absl::Status Connector::Init(absl::string_view connection_data) {
+     for (size_t offset = 0; offset < compact_bits_size;
+          offset += sizeof(uint32_t)) {
+       num_values +=
+-          std::popcount(LoadUnaligned<uint32_t>(compact_bits + offset));
++          std::popcount(LoadUnalignedLittle<uint32_t>(compact_bits + offset));
+     }
+     const size_t required_values_size =
+         num_values * (use_1byte_value_ ? sizeof(uint8_t) : sizeof(uint16_t));
+@@ -395,7 +395,7 @@ int Connector::LookupCost(uint16_t rid, uint16_t lid) const {
+   }
+   std::optional<uint16_t> value = rows_[rid].GetValue(lid, use_1byte_value_);
+   if (!value.has_value()) {
+-    return default_cost_[rid];
++    return LittleToHost(default_cost_[rid]);
+   }
+   // kInvalidCost is stored as is regardless of the resolution, so it must not
+   // be scaled.
+diff --git a/src/converter/connector.h b/src/converter/connector.h
+index 45e99a6c4..5e106edcb 100644
+--- a/src/converter/connector.h
++++ b/src/converter/connector.h
+@@ -116,7 +116,7 @@ class Connector::Row final {
+     // Returns the number of 1-bits in [0, n) if bit n is set.
+     std::optional<int> Rank1IfSet(uint32_t n) const {
+       const size_t word_index = n / kWordBits;
+-      const Word word = LoadUnaligned<Word>(&data_[sizeof(Word) * word_index]);
++      const Word word = LoadUnalignedLittle<Word>(&data_[sizeof(Word) * word_index]);
+       const Word bit = Word{1} << (n % kWordBits);
+       if ((word & bit) == 0) {
+         return std::nullopt;
+diff --git a/src/data_manager/data_manager.cc b/src/data_manager/data_manager.cc
+index 3b466ef8f..6f992e282 100644
+--- a/src/data_manager/data_manager.cc
++++ b/src/data_manager/data_manager.cc
+@@ -408,9 +408,37 @@ absl::Status DataManager::InitFromReader(const DataSetReader& reader) {
+                        components[0], " (", data_version_, ")"));
+     }
+   }
++  ConvertSectionsToHostByteOrder();
+   return absl::OkStatus();
+ }
+ 
++void DataManager::ConvertSectionsToHostByteOrder() {
++  if constexpr (std::endian::native != std::endian::little) {
++    const auto convert = [this]<typename T>(T, absl::string_view& section) {
++      const size_t size = section.size() / sizeof(T);
++      if (size == 0 || section.size() % sizeof(T) != 0) {
++        return;
++      }
++      auto buffer = std::make_unique<uint32_t[]>((section.size() + 3) / 4);
++      char* const begin = reinterpret_cast<char*>(buffer.get());
++      char* dest = begin;
++      for (size_t i = 0; i < size; ++i) {
++        dest = StoreUnaligned<T>(
++            LoadUnalignedLittle<T>(section.data() + i * sizeof(T)), dest);
++      }
++      section = absl::string_view(begin, section.size());
++      converted_sections_.push_back(std::move(buffer));
++    };
++    convert(uint16_t{}, pos_matcher_data_);
++    convert(uint16_t{}, segmenter_ltable_);
++    convert(uint16_t{}, segmenter_rtable_);
++    convert(uint16_t{}, boundary_data_);
++    convert(uint32_t{}, suggestion_filter_data_);
++    convert(uint32_t{}, collocation_data_);
++    convert(uint32_t{}, collocation_suppression_data_);
++  }
++}
++
+ absl::Status DataManager::InitFromFile(absl::string_view path) {
+   return InitFromFile(path, kDataSetMagicNumber);
+ }
+@@ -435,9 +463,14 @@ absl::Status DataManager::InitUserPosManagerDataFromArray(
+     return absl::DataLossError(
+         absl::StrCat("Binary data of size ", array.size(), " is broken"));
+   }
+-  return InitUserPosManagerDataFromReader(reader, &pos_matcher_data_,
+-                                          &user_pos_token_array_data_,
+-                                          &user_pos_string_array_data_);
++  if (absl::Status status = InitUserPosManagerDataFromReader(
++          reader, &pos_matcher_data_, &user_pos_token_array_data_,
++          &user_pos_string_array_data_);
++      !status.ok()) {
++    return status;
++  }
++  ConvertSectionsToHostByteOrder();
++  return absl::OkStatus();
+ }
+ 
+ absl::Status DataManager::InitUserPosManagerDataFromFile(
+diff --git a/src/data_manager/data_manager.h b/src/data_manager/data_manager.h
+index c43693f82..99f2da7f7 100644
+--- a/src/data_manager/data_manager.h
++++ b/src/data_manager/data_manager.h
+@@ -38,6 +38,7 @@
+ #include <string>
+ #include <tuple>
+ #include <utility>
++#include <vector>
+ 
+ #include "absl/container/flat_hash_map.h"
+ #include "absl/status/status.h"
+@@ -177,8 +178,15 @@ class DataManager {
+  private:
+   absl::Status InitFromReader(const DataSetReader& reader);
+ 
++  // The data set file is always little endian. On big endian hosts, replaces
++  // the sections that are exposed as raw integer arrays with byte-swapped
++  // copies owned by this instance. Does nothing on little endian hosts.
++  void ConvertSectionsToHostByteOrder();
++
+   std::optional<std::string> filename_ = std::nullopt;
+   Mmap mmap_;
++  // Byte-swapped sections. Used only on big endian hosts.
++  std::vector<std::unique_ptr<uint32_t[]>> converted_sections_;
+   absl::string_view pos_matcher_data_;
+   absl::string_view pos_id_map_data_;
+   absl::string_view user_pos_token_array_data_;
+diff --git a/src/data_manager/emoji_data.h b/src/data_manager/emoji_data.h
+index eb288c1a1..36a4c4b09 100644
+--- a/src/data_manager/emoji_data.h
++++ b/src/data_manager/emoji_data.h
+@@ -35,7 +35,6 @@
+ #include <iterator>
+ #include <utility>
+ 
+-#include "absl/base/attributes.h"
+ #include "base/bits.h"
+ 
+ namespace mozc {
+@@ -91,12 +90,12 @@ enum EmojiVersion : uint32_t {
+ //
+ // The following iterator class can be used to iterate over token array.
+ struct EmojiData {
+-  uint32_t key_index = 0;
+-  uint32_t emoji_index = 0;
+-  uint32_t unicode_version_index = 0;
+-  uint32_t description_utf8_index = 0;
++  LittleEndian<uint32_t> key_index = 0;
++  LittleEndian<uint32_t> emoji_index = 0;
++  LittleEndian<uint32_t> unicode_version_index = 0;
++  LittleEndian<uint32_t> description_utf8_index = 0;
+   uint32_t unused[3];
+-} ABSL_ATTRIBUTE_PACKED;
++};
+ 
+ static_assert(sizeof(EmojiData) == 28);
+ ASSERT_ALIGNED(EmojiData, key_index);
+diff --git a/src/data_manager/serialized_dictionary.cc b/src/data_manager/serialized_dictionary.cc
+index 12218d487..18874dd34 100644
+--- a/src/data_manager/serialized_dictionary.cc
++++ b/src/data_manager/serialized_dictionary.cc
+@@ -113,7 +113,6 @@ std::pair<absl::string_view, absl::string_view> SerializedDictionary::Compile(
+     const std::map<std::string, TokenList>& dic,
+     std::unique_ptr<uint32_t[]>* output_token_array_buf,
+     std::unique_ptr<uint32_t[]>* output_string_array_buf) {
+-  static_assert(std::endian::native == std::endian::little);
+ 
+   // Build a mapping from string to its index in a serialized string array.
+   // Note that duplicate keys share the same index, so data is slightly
+@@ -148,14 +147,14 @@ std::pair<absl::string_view, absl::string_view> SerializedDictionary::Compile(
+         const uint32_t desc_index = string_index[token_ptr->description];
+         const uint32_t adddesc_index =
+             string_index[token_ptr->additional_description];
+-        AppendUnaligned<uint32_t>(key_index, buf);
+-        AppendUnaligned<uint32_t>(value_index, buf);
+-        AppendUnaligned<uint32_t>(desc_index, buf);
+-        AppendUnaligned<uint32_t>(adddesc_index, buf);
+-        AppendUnaligned<uint16_t>(token_ptr->lid, buf);
+-        AppendUnaligned<uint16_t>(token_ptr->rid, buf);
+-        AppendUnaligned<int16_t>(token_ptr->cost, buf);
+-        AppendUnaligned<uint16_t>(uint16_t{0}, buf);
++        AppendUnaligned<uint32_t>(HostToLittle<uint32_t>(key_index), buf);
++        AppendUnaligned<uint32_t>(HostToLittle<uint32_t>(value_index), buf);
++        AppendUnaligned<uint32_t>(HostToLittle<uint32_t>(desc_index), buf);
++        AppendUnaligned<uint32_t>(HostToLittle<uint32_t>(adddesc_index), buf);
++        AppendUnaligned<uint16_t>(HostToLittle<uint16_t>(token_ptr->lid), buf);
++        AppendUnaligned<uint16_t>(HostToLittle<uint16_t>(token_ptr->rid), buf);
++        AppendUnaligned<int16_t>(HostToLittle<int16_t>(token_ptr->cost), buf);
++        AppendUnaligned<uint16_t>(HostToLittle<uint16_t>(uint16_t{0}), buf);
+       }
+     }
+     *output_token_array_buf =
+@@ -219,10 +218,10 @@ bool SerializedDictionary::VerifyData(absl::string_view token_array_data,
+   for (size_t offset = 0; offset < token_array_data.size();
+        offset += kTokenByteLength) {
+     const char* ptr = token_array_data.data() + offset;
+-    if (LoadUnaligned<uint32_t>(ptr) >= string_array.size() ||
+-        LoadUnaligned<uint32_t>(ptr + 4) >= string_array.size() ||
+-        LoadUnaligned<uint32_t>(ptr + 8) >= string_array.size() ||
+-        LoadUnaligned<uint32_t>(ptr + 12) >= string_array.size()) {
++    if (LoadUnalignedLittle<uint32_t>(ptr) >= string_array.size() ||
++        LoadUnalignedLittle<uint32_t>(ptr + 4) >= string_array.size() ||
++        LoadUnalignedLittle<uint32_t>(ptr + 8) >= string_array.size() ||
++        LoadUnalignedLittle<uint32_t>(ptr + 12) >= string_array.size()) {
+       return false;
+     }
+   }
+diff --git a/src/data_manager/serialized_dictionary.h b/src/data_manager/serialized_dictionary.h
+index a7433483f..7793fec59 100644
+--- a/src/data_manager/serialized_dictionary.h
++++ b/src/data_manager/serialized_dictionary.h
+@@ -139,16 +139,16 @@ class SerializedDictionary {
+         : token_ptr_(token_ptr), string_array_(string_array) {}
+     iterator(const iterator& x) = default;
+ 
+-    uint32_t key_index() const { return LoadUnaligned<uint32_t>(token_ptr_); }
++    uint32_t key_index() const { return LoadUnalignedLittle<uint32_t>(token_ptr_); }
+     absl::string_view key() const { return (*string_array_)[key_index()]; }
+ 
+     uint32_t value_index() const {
+-      return LoadUnaligned<uint32_t>(token_ptr_ + 4);
++      return LoadUnalignedLittle<uint32_t>(token_ptr_ + 4);
+     }
+     absl::string_view value() const { return (*string_array_)[value_index()]; }
+ 
+     uint32_t description_index() const {
+-      return LoadUnaligned<uint32_t>(token_ptr_ + 8);
++      return LoadUnalignedLittle<uint32_t>(token_ptr_ + 8);
+     }
+ 
+     absl::string_view description() const {
+@@ -156,18 +156,18 @@ class SerializedDictionary {
+     }
+ 
+     uint32_t additional_description_index() const {
+-      return LoadUnaligned<uint32_t>(token_ptr_ + 12);
++      return LoadUnalignedLittle<uint32_t>(token_ptr_ + 12);
+     }
+ 
+     absl::string_view additional_description() const {
+       return (*string_array_)[additional_description_index()];
+     }
+ 
+-    uint16_t lid() const { return LoadUnaligned<uint16_t>(token_ptr_ + 16); }
++    uint16_t lid() const { return LoadUnalignedLittle<uint16_t>(token_ptr_ + 16); }
+ 
+-    uint16_t rid() const { return LoadUnaligned<uint16_t>(token_ptr_ + 18); }
++    uint16_t rid() const { return LoadUnalignedLittle<uint16_t>(token_ptr_ + 18); }
+ 
+-    int16_t cost() const { return LoadUnaligned<int16_t>(token_ptr_ + 20); }
++    int16_t cost() const { return LoadUnalignedLittle<int16_t>(token_ptr_ + 20); }
+ 
+     absl::string_view operator*() { return key(); }
+     absl::string_view operator*() const { return key(); }
+diff --git a/src/dictionary/file/codec.cc b/src/dictionary/file/codec.cc
+index c7f63977d..c5b4a4acb 100644
+--- a/src/dictionary/file/codec.cc
++++ b/src/dictionary/file/codec.cc
+@@ -54,7 +54,8 @@ namespace filecodec_util {
+ 
+ void WriteInt32(int32_t value, std::ostream* ofs) {
+   DCHECK(ofs);
+-  ofs->write(reinterpret_cast<const char*>(&value), sizeof(value));
++  const int32_t little = HostToLittle(value);
++  ofs->write(reinterpret_cast<const char*>(&little), sizeof(little));
+ }
+ 
+ size_t RoundUp4(size_t length) {
+@@ -122,7 +123,7 @@ std::string DictionaryFileCodec::GetSectionName(absl::string_view name) const {
+   MOZC_VLOG(1) << "seed\t" << seed_;
+   const uint64_t name_fp = LegacyFingerprintWithSeed(name, seed_);
+   std::string fp_string;
+-  AppendUnaligned<uint64_t>(name_fp, fp_string);
++  AppendUnaligned<uint64_t>(HostToLittle(name_fp), fp_string);
+   if (MOZC_VLOG_IS_ON(1)) {
+     MOZC_VLOG(1) << "Section name for " << name << ": "
+                  << absl::CHexEscape(fp_string);
+@@ -149,13 +150,13 @@ absl::Status DictionaryFileCodec::ReadSections(
+   const char* ptr = image.data();
+   const char* const image_end = image.data() + image.size();
+ 
+-  const int32_t filemagic = LoadUnalignedAdvance<int32_t>(ptr);
++  const int32_t filemagic = LoadUnalignedAdvanceLittle<int32_t>(ptr);
+   if (filemagic != filemagic_) {
+     return absl::FailedPreconditionError(absl::StrCat(
+         "codec.cc: Invalid dictionary file magic. Expected: ", filemagic_,
+         " Actual: ", filemagic));
+   }
+-  seed_ = LoadUnalignedAdvance<int32_t>(ptr);
++  seed_ = LoadUnalignedAdvanceLittle<int32_t>(ptr);
+   for (int section_index = 0;; ++section_index) {
+     // Each section has the following format:
+     // +-----------+-------------+-----------------+---------------+
+@@ -170,7 +171,7 @@ absl::Status DictionaryFileCodec::ReadSections(
+           ": Insufficient image to read data_size(4 bytes), available size = ",
+           std::distance(ptr, image_end)));
+     }
+-    const int32_t data_size = LoadUnalignedAdvance<int32_t>(ptr);
++    const int32_t data_size = LoadUnalignedAdvanceLittle<int32_t>(ptr);
+     if (data_size == 0) {  // The end marker written in WriteSections().
+       break;
+     }
+diff --git a/src/dictionary/single_kanji_dictionary.cc b/src/dictionary/single_kanji_dictionary.cc
+index a2875d84d..fd7ba7203 100644
+--- a/src/dictionary/single_kanji_dictionary.cc
++++ b/src/dictionary/single_kanji_dictionary.cc
+@@ -38,7 +38,6 @@
+ #include <utility>
+ #include <vector>
+ 
+-#include "absl/base/attributes.h"
+ #include "absl/log/check.h"
+ #include "absl/strings/str_cat.h"
+ #include "absl/strings/string_view.h"
+@@ -102,9 +101,9 @@ std::vector<std::string> SingleKanjiDictionary::LookupKanjiEntries(
+   std::vector<std::string> kanji_list;
+ 
+   struct Token {
+-    uint32_t key_index = 0;
+-    uint32_t value_index = 0;
+-  } ABSL_ATTRIBUTE_PACKED;
++    LittleEndian<uint32_t> key_index = 0;
++    LittleEndian<uint32_t> value_index = 0;
++  };
+ 
+   static_assert(sizeof(Token) == 8);
+   ASSERT_ALIGNED(Token, key_index);
+@@ -165,10 +164,10 @@ bool SingleKanjiDictionary::GenerateDescription(absl::string_view kanji_surface,
+   DCHECK(desc);
+ 
+   struct Token {
+-    uint32_t target_index = 0;
+-    uint32_t original_index = 0;
+-    uint32_t variant_type = 0;
+-  } ABSL_ATTRIBUTE_PACKED;
++    LittleEndian<uint32_t> target_index = 0;
++    LittleEndian<uint32_t> original_index = 0;
++    LittleEndian<uint32_t> variant_type = 0;
++  };
+ 
+   static_assert(sizeof(Token) == 12);
+   ASSERT_ALIGNED(Token, target_index);
+diff --git a/src/dictionary/system/BUILD.bazel b/src/dictionary/system/BUILD.bazel
+index 661891e95..30cba5821 100644
+--- a/src/dictionary/system/BUILD.bazel
++++ b/src/dictionary/system/BUILD.bazel
+@@ -84,6 +84,7 @@ mozc_cc_library(
+     deps = [
+         ":codec",
+         ":words_info",
++        "//base:bits",
+         "//base:japanese_util",
+         "//dictionary:dictionary_token",
+         "//storage/louds:louds_trie",
+@@ -210,6 +211,7 @@ mozc_cc_library(
+         ":codec",
+         ":token_array_builder",
+         ":words_info",
++        "//base:bits",
+         "//base:file_stream",
+         "//base:file_util",
+         "//base:japanese_util",
+diff --git a/src/dictionary/system/system_dictionary_builder.cc b/src/dictionary/system/system_dictionary_builder.cc
+index a7154a4bd..2e94fb30a 100644
+--- a/src/dictionary/system/system_dictionary_builder.cc
++++ b/src/dictionary/system/system_dictionary_builder.cc
+@@ -52,6 +52,7 @@
+ #include "absl/strings/str_cat.h"
+ #include "absl/strings/string_view.h"
+ #include "absl/types/span.h"
++#include "base/bits.h"
+ #include "base/file_stream.h"
+ #include "base/file_util.h"
+ #include "base/japanese_util.h"
+@@ -145,7 +146,7 @@ void SystemDictionaryBuilder::WriteToStream(
+   sections.push_back(token_array_section);
+   uint32_t frequent_pos_array[256] = {0};
+   for (auto [pos, index] : frequent_pos_) {
+-    frequent_pos_array[index] = pos;
++    frequent_pos_array[index] = HostToLittle(pos);
+   }
+   DictionaryFileSection frequent_pos_section(
+       absl::string_view(reinterpret_cast<const char*>(frequent_pos_array),
+diff --git a/src/dictionary/system/token_array.cc b/src/dictionary/system/token_array.cc
+index a6ac614b1..6575f01c9 100644
+--- a/src/dictionary/system/token_array.cc
++++ b/src/dictionary/system/token_array.cc
+@@ -56,10 +56,10 @@ bool TokenArray::Open(absl::Span<const uint8_t> image) {
+     return false;
+   }
+   const uint8_t* ptr = image.data();
+-  const uint32_t index_length = LoadUnalignedAdvance<uint32_t>(ptr);
+-  const uint32_t base_length = LoadUnalignedAdvance<uint32_t>(ptr);
+-  const uint32_t step_length = LoadUnalignedAdvance<uint32_t>(ptr);
+-  const uint32_t padding = LoadUnalignedAdvance<uint32_t>(ptr);
++  const uint32_t index_length = LoadUnalignedAdvanceLittle<uint32_t>(ptr);
++  const uint32_t base_length = LoadUnalignedAdvanceLittle<uint32_t>(ptr);
++  const uint32_t step_length = LoadUnalignedAdvanceLittle<uint32_t>(ptr);
++  const uint32_t padding = LoadUnalignedAdvanceLittle<uint32_t>(ptr);
+ 
+   // SimpleSuccinctBitVectorIndex computes bit counts as `8 * length_` in `int`,
+   // reads bit vectors in 4-byte words, and evaluates `chunk_size_ * 8 *
+diff --git a/src/dictionary/system/token_decode_iterator.h b/src/dictionary/system/token_decode_iterator.h
+index 04621e04f..40448597f 100644
+--- a/src/dictionary/system/token_decode_iterator.h
++++ b/src/dictionary/system/token_decode_iterator.h
+@@ -39,6 +39,7 @@
+ #include "absl/strings/str_cat.h"
+ #include "absl/strings/string_view.h"
+ #include "absl/types/span.h"
++#include "base/bits.h"
+ #include "base/japanese_util.h"
+ #include "dictionary/dictionary_token.h"
+ #include "dictionary/system/codec.h"
+@@ -227,7 +228,8 @@ inline void TokenDecodeIterator::NextInternal() {
+       state_ = DONE;
+       return;
+     }
+-    const uint32_t pos = frequent_pos_[token_info_.id_in_frequent_pos_map];
++    const uint32_t pos =
++        LittleToHost(frequent_pos_[token_info_.id_in_frequent_pos_map]);
+     token_.lid = pos >> 16;
+     token_.rid = pos & 0xffff;
+   }
+diff --git a/src/dictionary/user_pos.h b/src/dictionary/user_pos.h
+index 2fde0e8f6..70964a29c 100644
+--- a/src/dictionary/user_pos.h
++++ b/src/dictionary/user_pos.h
+@@ -153,8 +153,8 @@ class UserPos {
+ 
+   inline TokenArrayData GetTokenArrayData(size_t i) const {
+     const char* ptr = token_array_data_.data() + i * sizeof(TokenArrayData);
+-    return {LoadUnaligned<uint16_t>(ptr), LoadUnaligned<uint16_t>(ptr + 2),
+-            LoadUnaligned<uint16_t>(ptr + 4), LoadUnaligned<uint16_t>(ptr + 6)};
++    return {LoadUnalignedLittle<uint16_t>(ptr), LoadUnalignedLittle<uint16_t>(ptr + 2),
++            LoadUnalignedLittle<uint16_t>(ptr + 4), LoadUnalignedLittle<uint16_t>(ptr + 6)};
+   }
+ 
+   inline size_t TokenArrayDataSize() const {
+diff --git a/src/prediction/zero_query_dict.h b/src/prediction/zero_query_dict.h
+index b3072025b..771260454 100644
+--- a/src/prediction/zero_query_dict.h
++++ b/src/prediction/zero_query_dict.h
+@@ -36,7 +36,6 @@
+ #include <type_traits>
+ #include <utility>
+ 
+-#include "absl/base/attributes.h"
+ #include "absl/strings/string_view.h"
+ #include "absl/types/span.h"
+ #include "base/bits.h"
+@@ -82,11 +81,11 @@ enum ZeroQueryType : uint16_t {
+ // array is also sorted in ascending order of strings.  For the serialization
+ // format of string array, see base/serialized_string_array.h".
+ struct ZeroQueryEntry {
+-  uint32_t key_index = 0;
+-  uint32_t value_index = 0;
+-  ZeroQueryType type = ZERO_QUERY_NONE;
++  LittleEndian<uint32_t> key_index = 0;
++  LittleEndian<uint32_t> value_index = 0;
++  LittleEndian<ZeroQueryType> type = ZERO_QUERY_NONE;
+   uint8_t unused[6];
+-} ABSL_ATTRIBUTE_PACKED;
++};
+ 
+ static_assert(sizeof(ZeroQueryEntry) == 16);
+ 
+diff --git a/src/rewriter/usage_rewriter.cc b/src/rewriter/usage_rewriter.cc
+index cde210e92..8428cf491 100644
+--- a/src/rewriter/usage_rewriter.cc
++++ b/src/rewriter/usage_rewriter.cc
+@@ -88,9 +88,9 @@ UsageRewriter::UsageRewriter(absl::string_view base_conjugation_suffix_data,
+     }
+     const size_t conj_index_offset =
+         static_cast<size_t>(token.conjugation_id) * sizeof(uint32_t);
+-    const uint32_t suffix_begin = LoadUnaligned<uint32_t>(
++    const uint32_t suffix_begin = LoadUnalignedLittle<uint32_t>(
+         conjugation_index_data.data() + conj_index_offset);
+-    const uint32_t suffix_end = LoadUnaligned<uint32_t>(
++    const uint32_t suffix_end = LoadUnalignedLittle<uint32_t>(
+         conjugation_index_data.data() + conj_index_offset + sizeof(uint32_t));
+     if (suffix_begin > suffix_end || suffix_end > num_conj_suffix) {
+       continue;
+@@ -99,9 +99,9 @@ UsageRewriter::UsageRewriter(absl::string_view base_conjugation_suffix_data,
+     const absl::string_view value = string_array_[token.value_index];
+     for (size_t i = suffix_begin; i < suffix_end; ++i) {
+       const size_t suffix_offset = 2 * i * sizeof(uint32_t);
+-      const uint32_t value_suffix_idx = LoadUnaligned<uint32_t>(
++      const uint32_t value_suffix_idx = LoadUnalignedLittle<uint32_t>(
+           conjugation_suffix_data.data() + suffix_offset);
+-      const uint32_t key_suffix_idx = LoadUnaligned<uint32_t>(
++      const uint32_t key_suffix_idx = LoadUnalignedLittle<uint32_t>(
+           conjugation_suffix_data.data() + suffix_offset + sizeof(uint32_t));
+       const absl::string_view key_suffix = string_array_[key_suffix_idx];
+       const absl::string_view value_suffix = string_array_[value_suffix_idx];
+@@ -247,7 +247,7 @@ bool UsageRewriter::Rewrite(const ConversionRequest& request,
+             uint64_t{2} * token->conjugation_id * sizeof(uint32_t);
+         if (base_suffix_offset + sizeof(uint32_t) <=
+             base_conjugation_suffix_data_.size()) {
+-          const uint32_t suffix_idx = LoadUnaligned<uint32_t>(
++          const uint32_t suffix_idx = LoadUnalignedLittle<uint32_t>(
+               base_conjugation_suffix_data_.data() + base_suffix_offset);
+           value_suffix = string_array_[suffix_idx];
+         }
+diff --git a/src/rewriter/usage_rewriter.h b/src/rewriter/usage_rewriter.h
+index cc38975e4..6f9706bff 100644
+--- a/src/rewriter/usage_rewriter.h
++++ b/src/rewriter/usage_rewriter.h
+@@ -38,7 +38,6 @@
+ #include <string>
+ #include <utility>
+ 
+-#include "absl/base/attributes.h"
+ #include "absl/container/flat_hash_map.h"
+ #include "absl/strings/string_view.h"
+ #include "base/bits.h"
+@@ -74,12 +73,12 @@ class UsageRewriter : public RewriterInterface {
+   friend class UsageRewriterTestPeer;
+ 
+   struct UsageDictItem {
+-    uint32_t usage_id = 0;
+-    uint32_t key_index = 0;
+-    uint32_t value_index = 0;
+-    uint32_t conjugation_id = 0;
+-    uint32_t meaning_index = 0;
+-  } ABSL_ATTRIBUTE_PACKED;
++    LittleEndian<uint32_t> usage_id = 0;
++    LittleEndian<uint32_t> key_index = 0;
++    LittleEndian<uint32_t> value_index = 0;
++    LittleEndian<uint32_t> conjugation_id = 0;
++    LittleEndian<uint32_t> meaning_index = 0;
++  };
+ 
+   static_assert(sizeof(UsageDictItem) == 20);
+   ASSERT_ALIGNED(UsageDictItem, usage_id);
+diff --git a/src/session/session.cc b/src/session/session.cc
+index 3951e226a..6b3b07bc6 100644
+--- a/src/session/session.cc
++++ b/src/session/session.cc
+@@ -235,7 +235,8 @@ std::unique_ptr<ImeContext> Session::CreateContext(
+   // TODO(team): Remove #if based behavior change for cascading window.
+   // Tests for session layer (session_handler_scenario_test, etc) can be
+   // unstable.
+-  if constexpr (port::IsIos() || port::IsLinuxBase() || port::IsWasm()) {
++  if constexpr (port::IsIos() || port::IsLinuxBase() || port::IsAix() ||
++                port::IsWasm()) {
+     context->mutable_converter()->set_use_cascading_window(false);
+   }
+ 
+@@ -1006,7 +1007,8 @@ void Session::UpdatePreferences(commands::Command* command) {
+         config.selection_shortcut());
+   }
+ 
+-  if constexpr (port::IsIos() || port::IsLinuxBase() || port::IsWasm()) {
++  if constexpr (port::IsIos() || port::IsLinuxBase() || port::IsAix() ||
++                port::IsWasm()) {
+     context_->mutable_converter()->set_use_cascading_window(false);
+   } else {
+     if (config.has_use_cascading_window()) {
+diff --git a/src/storage/existence_filter.cc b/src/storage/existence_filter.cc
+index ce7caa7f8..231514a26 100644
+--- a/src/storage/existence_filter.cc
++++ b/src/storage/existence_filter.cc
+@@ -132,7 +132,6 @@ absl::StatusOr<ExistenceFilterParams> ReadHeader(
+   params.size = *it++;
+   params.expected_nelts = *it++;
+ 
+-  // Assumes little-endian.
+   // num_hashes was originally stored as 32bit integer, so the old
+   // binary stores the value in lower bits.
+   const uint32_t v = *it++;
+@@ -248,8 +247,9 @@ std::string ExistenceFilterBuilder::SerializeAsString() {
+   it = StoreUnaligned<uint32_t>(params_.expected_nelts, it);
+   // Original num_hashes was 32 bit integer. Pushes the num_hases first so
+   // it can evaluated properly even when loading them as single 32 bit integer.
+-  it = StoreUnaligned<uint16_t>(params_.num_hashes, it);
+-  it = StoreUnaligned<uint16_t>(params_.fp_type, it);
++  const uint32_t num_hashes_and_fp_type =
++      (uint32_t{params_.fp_type} << 16) | uint32_t{params_.num_hashes};
++  it = StoreUnaligned<uint32_t>(num_hashes_and_fp_type, it);
+   // This method is called on data generation and we can call LOG(INFO) here.
+   LOG(INFO) << "Header written: " << params_;
+ 
+diff --git a/src/storage/existence_filter.h b/src/storage/existence_filter.h
+index 81561f4f2..8b43c2b70 100644
+--- a/src/storage/existence_filter.h
++++ b/src/storage/existence_filter.h
+@@ -139,7 +139,6 @@ struct ExistenceFilterParams {
+   // splits the `num_hashes` into two 16 bits int.
+   uint16_t fp_type = kDefaultFpType;
+ 
+-  static_assert(std::endian::native == std::endian::little);
+ };
+ 
+ static_assert(sizeof(ExistenceFilterParams) == sizeof(uint32_t) * 3);
+diff --git a/src/storage/louds/simple_succinct_bit_vector_index.cc b/src/storage/louds/simple_succinct_bit_vector_index.cc
+index 6dc19bc2f..f20b81df7 100644
+--- a/src/storage/louds/simple_succinct_bit_vector_index.cc
++++ b/src/storage/louds/simple_succinct_bit_vector_index.cc
+@@ -218,7 +218,7 @@ int SimpleSuccinctBitVectorIndex::Rank1(int n) const {
+   if (n % 32 > 0) {
+     const int offset = 4 * (n / 32);
+     const int shift = 32 - n % 32;
+-    result += std::popcount(LoadUnaligned<uint32_t>(data_ + offset) << shift);
++    result += std::popcount(LoadUnalignedLittle<uint32_t>(data_ + offset) << shift);
+   }
+ 
+   return result;
+@@ -250,7 +250,7 @@ int SimpleSuccinctBitVectorIndex::Select0(int n) const {
+   const int offset = (chunk_index * chunk_size_) & ~int{3};
+   const uint8_t* ptr = data_ + offset;
+   while (true) {
+-    const int bit_count = BitCount0(LoadUnaligned<uint32_t>(ptr));
++    const int bit_count = BitCount0(LoadUnalignedLittle<uint32_t>(ptr));
+     if (bit_count >= n) {
+       break;
+     }
+@@ -260,7 +260,7 @@ int SimpleSuccinctBitVectorIndex::Select0(int n) const {
+ 
+   // Select the n-th 0-bit in the word: clear the lowest (n - 1) 1-bits of the
+   // inverted word, then the target position is the number of trailing zeros.
+-  uint32_t word = ~LoadUnaligned<uint32_t>(ptr);
++  uint32_t word = ~LoadUnalignedLittle<uint32_t>(ptr);
+   for (; n > 1; --n) {
+     word &= word - 1;
+   }
+@@ -288,7 +288,7 @@ int SimpleSuccinctBitVectorIndex::Select1(int n) const {
+   const int offset = (chunk_index * chunk_size_) & ~int{3};
+   const uint8_t* ptr = data_ + offset;
+   while (true) {
+-    const int bit_count = std::popcount(LoadUnaligned<uint32_t>(ptr));
++    const int bit_count = std::popcount(LoadUnalignedLittle<uint32_t>(ptr));
+     if (bit_count >= n) {
+       break;
+     }
+@@ -298,7 +298,7 @@ int SimpleSuccinctBitVectorIndex::Select1(int n) const {
+ 
+   // Select the n-th 1-bit in the word: clear the lowest (n - 1) 1-bits, then
+   // the target position is the number of trailing zeros.
+-  uint32_t word = LoadUnaligned<uint32_t>(ptr);
++  uint32_t word = LoadUnalignedLittle<uint32_t>(ptr);
+   for (; n > 1; --n) {
+     word &= word - 1;
+   }

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Mozc Settings
+Name[ja]=Mozcの設定
+Comment=Settings of the Japanese input method
+Comment[ja]=日本語入力の設定
+TryExec=@MOZC_PREFIX@/mozc_tool
+Exec=@MOZC_PREFIX@/mozc_tool --mode=config_dialog
+Icon=mozc
+Terminal=false
+Categories=Settings;GTK;
+Keywords=Japanese;input method;IME;日本語入力;

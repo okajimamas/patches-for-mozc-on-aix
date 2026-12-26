@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Mozc User Dictionary
+Name[ja]=Mozcのユーザー辞書
+Comment=Add and edit words for the Japanese input method
+Comment[ja]=日本語入力の単語の登録と編集
+TryExec=@MOZC_PREFIX@/mozc_tool
+Exec=@MOZC_PREFIX@/mozc_tool --mode=dictionary_tool
+Icon=mozc
+Terminal=false
+Categories=Utility;GTK;
+Keywords=Japanese;input method;IME;日本語入力;単語登録;

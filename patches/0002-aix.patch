@@ -1,0 +1,343 @@
+Support AIX
+
+Also notices immediately that mozc_server has exited, instead of blocking the application for
+40 seconds, and does not dump core when started by root.
+
+diff --git a/src/base/port.h b/src/base/port.h
+index 0110c074e..665192bf2 100644
+--- a/src/base/port.h
++++ b/src/base/port.h
+@@ -54,6 +54,7 @@ enum class PlatformType {
+   kIos,       // iOS Devices or Simulator
+   kWasm,      // WebAssembly
+   kChromeos,  // ChromeOS
++  kAix,       // IBM AIX
+ };
+ 
+ // kTargetPlatform is the current build target platform.
+@@ -77,6 +78,8 @@ inline constexpr PlatformType kTargetPlatform = PlatformType::kIos;
+ #endif                   // !TARGET_OS_IPHONE
+ #elif defined(__wasm__)  // __APPLE__
+ inline constexpr PlatformType kTargetPlatform = PlatformType::kWasm;
++#elif defined(_AIX)  // __wasm__
++inline constexpr PlatformType kTargetPlatform = PlatformType::kAix;
+ #else                    // __wasm__
+ #error "Unsupported target platform."
+ #endif  // !__wasm__
+@@ -169,6 +172,11 @@ constexpr bool IsChromeos() {
+   return internal::kTargetPlatform == internal::PlatformType::kChromeos;
+ }
+ 
++// The build target is IBM AIX.
++constexpr bool IsAix() {
++  return internal::kTargetPlatform == internal::PlatformType::kAix;
++}
++
+ // The build target is a client application. In non-application builds,
+ // IsLinuxBase() is true while specific platform predicates such as IsLinux()
+ // are false.
+diff --git a/src/base/system_util.cc b/src/base/system_util.cc
+index 5b0ba2520..92a680d72 100644
+--- a/src/base/system_util.cc
++++ b/src/base/system_util.cc
+@@ -225,7 +225,7 @@ std::string UserProfileDirectoryImpl::GetUserProfileDirectory() const {
+     return FileUtil::JoinPath(dir, "Mozc");
+ #endif  //  GOOGLE_JAPANESE_INPUT_BUILD
+ 
+-#elif defined(__linux__)
++#elif defined(__linux__) || defined(_AIX)
+     // 1. If "$HOME/.mozc" already exists,
+     //    use "$HOME/.mozc" for backward compatibility.
+     // 2. If $XDG_CONFIG_HOME is defined
+@@ -254,7 +254,15 @@ std::string UserProfileDirectoryImpl::GetUserProfileDirectory() const {
+     if (!xdg_config_home.empty()) {
+       return FileUtil::JoinPath(xdg_config_home, "mozc");
+     }
+-    return FileUtil::JoinPath(home, ".config/mozc");
++    const std::string config_home = FileUtil::JoinPath(home, ".config");
++    if (!FileUtil::DirectoryExists(config_home).ok()) {
++      // The caller creates only the last component. The directory does not
++      // exist when no desktop environment has been used.
++      if (absl::Status s = FileUtil::CreateDirectory(config_home); !s.ok()) {
++        LOG(ERROR) << s;
++      }
++    }
++    return FileUtil::JoinPath(config_home, "mozc");
+ 
+ #else  // Supported platforms
+     LOG(ERROR) << "Undefined target platform.";
+@@ -637,6 +645,8 @@ std::string SystemUtil::GetOSVersionString() {
+                           AndroidUtil::kSystemPropertyOsVersion, "Unknown"));
+ #elif defined(__linux__)
+   return "Linux";
++#elif defined(_AIX)
++  return "AIX";
+ #else   // !_WIN32 && !__APPLE__ && !__linux__
+   return "Unknown";
+ #endif  // _WIN32, __APPLE__, __linux__
+diff --git a/src/client/client_impl.cc b/src/client/client_impl.cc
+index ec292641a..cc7b52b6c 100644
+--- a/src/client/client_impl.cc
++++ b/src/client/client_impl.cc
+@@ -894,7 +894,8 @@ bool ClientImpl::LaunchTool(absl::string_view mode,
+     return false;
+   }
+ 
+-  if constexpr (port::IsWindows() || port::IsLinuxBase()) {
++  if constexpr (port::IsWindows() || port::IsLinuxBase() ||
++                port::IsAix()) {
+     std::string arg = absl::StrCat("--mode=", mode);
+     if (!extra_arg.empty()) {
+       absl::StrAppend(&arg, " ", extra_arg);
+diff --git a/src/data_manager/oss/oss_data_manager.cc b/src/data_manager/oss/oss_data_manager.cc
+index c63106dfd..7cfd9acb0 100644
+--- a/src/data_manager/oss/oss_data_manager.cc
++++ b/src/data_manager/oss/oss_data_manager.cc
+@@ -39,8 +39,10 @@ namespace mozc {
+ namespace oss {
+ namespace {
+ 
++#ifndef MOZC_DATASET_FILE
+ // kOssMozcDataSet is embedded.
+ #include "data_manager/oss/mozc_data.inc"
++#endif  // !MOZC_DATASET_FILE
+ 
+ #ifndef MOZC_DATASET_MAGIC_NUMBER_LENGTH
+ #error "MOZC_DATASET_MAGIC_NUMBER_LENGTH is not defined by build system"
+@@ -51,9 +53,17 @@ constexpr size_t kMagicNumberLength = MOZC_DATASET_MAGIC_NUMBER_LENGTH;
+ }  // namespace
+ 
+ OssDataManager::OssDataManager() {
++#ifdef MOZC_DATASET_FILE
++  // The embedded data is an array of little endian 64-bit words, which is not
++  // available on big endian hosts. Load the data set file instead.
++  CHECK_OK(DataManager::InitFromFile(
++      MOZC_DATASET_FILE, DataManager::GetDataSetMagicNumber("oss")))
++      << "Cannot load " << MOZC_DATASET_FILE;
++#else   // MOZC_DATASET_FILE
+   CHECK_OK(DataManager::InitFromArray(LoadEmbeddedFile(kOssMozcDataSet),
+                                       kMagicNumberLength))
+       << "Embedded mozc_imy.h for OSS is broken";
++#endif  // MOZC_DATASET_FILE
+ }
+ 
+ }  // namespace oss
+diff --git a/src/ipc/ipc_path_manager.cc b/src/ipc/ipc_path_manager.cc
+index 0477ccd80..a12c54b2d 100644
+--- a/src/ipc/ipc_path_manager.cc
++++ b/src/ipc/ipc_path_manager.cc
+@@ -62,6 +62,12 @@
+ #error "This platform is not supported."
+ #endif  // __ANDROID__ || __wasm__
+ 
++#ifdef _AIX
++#include <sys/stat.h>
++
++#include <cerrno>
++#endif  // _AIX
++
+ #ifdef __APPLE__
+ #include <sys/sysctl.h>
+ 
+@@ -393,6 +399,24 @@ bool IPCPathManager::IsValidServer(uint32_t pid,
+   server_pid_ = pid;
+ #endif  // __linux__
+ 
++#ifdef _AIX
++  // AIX does not have /proc/<pid>/exe. Instead, /proc/<pid>/object/a.out is the
++  // executable file itself, so compare the identity of the files.
++  const std::string proc = absl::StrFormat("/proc/%u/object/a.out", pid);
++  struct stat actual, expected;
++  if (::stat(proc.c_str(), &actual) != 0) {
++    LOG(ERROR) << "stat failed: " << proc << ": " << strerror(errno);
++    return false;
++  }
++  if (::stat(std::string(server_path).c_str(), &expected) != 0 ||
++      actual.st_dev != expected.st_dev || actual.st_ino != expected.st_ino) {
++    LOG(ERROR) << "The server is not " << server_path;
++    return false;
++  }
++  server_path_ = std::string(server_path);
++  server_pid_ = pid;
++#endif  // _AIX
++
+   MOZC_VLOG(1) << "server path: " << server_path << " " << server_path_;
+ 
+   // `server_path` must not be a symbolic link.
+diff --git a/src/ipc/named_event.cc b/src/ipc/named_event.cc
+index 84e268788..47e634bfd 100644
+--- a/src/ipc/named_event.cc
++++ b/src/ipc/named_event.cc
+@@ -60,6 +60,7 @@
+ #include <signal.h>
+ #include <string.h>
+ #include <sys/types.h>
++#include <sys/wait.h>
+ #endif  // _WIN32
+ 
+ namespace mozc {
+@@ -73,6 +74,12 @@ bool IsProcessAlive(pid_t pid) {
+   if (pid == kInvalidPid) {
+     return true;  // return dummy value.
+   }
++  // kill() succeeds for a zombie, so a child process that has already exited,
++  // such as mozc_server started by root, must be reaped here. Otherwise the
++  // caller would wait until the timeout.
++  if (::waitpid(pid, nullptr, WNOHANG) == pid) {
++    return false;
++  }
+   constexpr int kSig = 0;
+   // As the signal number is 0, no signal is sent, but error checking is
+   // still performed.
+diff --git a/src/ipc/unix_ipc.cc b/src/ipc/unix_ipc.cc
+index d380b59d1..3e34fe0ad 100644
+--- a/src/ipc/unix_ipc.cc
++++ b/src/ipc/unix_ipc.cc
+@@ -28,6 +28,8 @@
+ // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
+ #include <fcntl.h>
++#include <pthread.h>
++#include <signal.h>
+ #include <sys/select.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+@@ -39,6 +41,7 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstring>
++#include <ctime>
+ #include <string>
+ 
+ #include "absl/log/check.h"
+@@ -118,16 +121,27 @@ bool IsWriteTimeout(int socket, absl::Duration timeout) {
+ bool IsPeerValid(int socket, pid_t *pid) {
+   *pid = 0;
+ 
++#ifdef _AIX
++  struct peercred_struct peer_cred;
++  constexpr int kPeerCredOption = SO_PEERID;
++#else   // _AIX
+   struct ucred peer_cred;
++  constexpr int kPeerCredOption = SO_PEERCRED;
++#endif  // _AIX
+   int peer_cred_len = sizeof(peer_cred);
+-  if (getsockopt(socket, SOL_SOCKET, SO_PEERCRED, &peer_cred,
++  if (getsockopt(socket, SOL_SOCKET, kPeerCredOption, &peer_cred,
+                  reinterpret_cast<socklen_t *>(&peer_cred_len)) < 0) {
+     LOG(ERROR) << "cannot get peer credential. Not a Unix socket?";
+     return false;
+   }
+ 
+-  if (peer_cred.uid != ::geteuid()) {
+-    LOG(WARNING) << "uid mismatch." << peer_cred.uid << "!=" << ::geteuid();
++#ifdef _AIX
++  const uid_t peer_uid = peer_cred.euid;
++#else   // _AIX
++  const uid_t peer_uid = peer_cred.uid;
++#endif  // _AIX
++  if (peer_uid != ::geteuid()) {
++    LOG(WARNING) << "uid mismatch." << peer_uid << "!=" << ::geteuid();
+     return false;
+   }
+ 
+@@ -136,6 +150,33 @@ bool IsPeerValid(int socket, pid_t *pid) {
+   return true;
+ }
+ 
++// Equivalent to send() with MSG_NOSIGNAL, which some platforms such as AIX do
++// not have. The clients run in the processes of applications, so SIGPIPE must
++// not be delivered to them nor may its handler be changed.
++ssize_t SendWithoutSigpipe(int socket, const char *data, size_t size) {
++#ifdef MSG_NOSIGNAL
++  return ::send(socket, data, size, MSG_NOSIGNAL);
++#else   // MSG_NOSIGNAL
++  sigset_t sigpipe, old_mask, pending;
++  sigemptyset(&sigpipe);
++  sigaddset(&sigpipe, SIGPIPE);
++  sigpending(&pending);
++  const bool was_pending = sigismember(&pending, SIGPIPE) == 1;
++  pthread_sigmask(SIG_BLOCK, &sigpipe, &old_mask);
++  const ssize_t result = ::send(socket, data, size, /* flags */ 0);
++  const int send_errno = errno;
++  if (result < 0 && send_errno == EPIPE && !was_pending) {
++    // Discard the signal generated by send(), if any.
++    const struct timespec no_wait = {};
++    while (sigtimedwait(&sigpipe, nullptr, &no_wait) < 0 && errno == EINTR) {
++    }
++  }
++  pthread_sigmask(SIG_SETMASK, &old_mask, nullptr);
++  errno = send_errno;
++  return result;
++#endif  // MSG_NOSIGNAL
++}
++
+ IPCErrorType SendMessage(int socket, absl::string_view msg,
+                          absl::Duration timeout) {
+   int offset = 0;
+@@ -145,7 +186,7 @@ IPCErrorType SendMessage(int socket, absl::string_view msg,
+       return IPC_TIMEOUT_ERROR;
+     }
+     const ssize_t l =
+-        ::send(socket, msg.data() + offset, msg.size() - offset, MSG_NOSIGNAL);
++        SendWithoutSigpipe(socket, msg.data() + offset, msg.size() - offset);
+     if (l < 0) {
+       // An error occurs.
+       LOG(ERROR) << "an error occurred during sending \"" << msg.substr(offset)
+@@ -262,7 +303,7 @@ void IPCClient::Init(absl::string_view name,
+     address.sun_family = AF_UNIX;
+     absl::SNPrintF(address.sun_path, sizeof(address.sun_path), "%s",
+                    server_address);
+-    const size_t sun_len = sizeof(address.sun_family) + server_address_length;
++    const size_t sun_len = offsetof(sockaddr_un, sun_path) + server_address_length;
+     pid_t pid = 0;
+     if (::connect(socket_, reinterpret_cast<const sockaddr *>(&address),
+                   sun_len) != 0 ||
+@@ -380,7 +421,7 @@ IPCServer::IPCServer(absl::string_view name, int32_t num_connections,
+   int on = 1;
+   ::setsockopt(socket_, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<char *>(&on),
+                sizeof(on));
+-  const size_t sun_len = sizeof(addr.sun_family) + server_address_.size();
++  const size_t sun_len = offsetof(sockaddr_un, sun_path) + server_address_.size();
+   if (is_file_socket) {
+     // Linux does not use files for IPC.
+     ::chmod(server_address_.c_str(), 0600);
+diff --git a/src/server/mozc_server.cc b/src/server/mozc_server.cc
+index 04ffdd23d..3405d6b88 100644
+--- a/src/server/mozc_server.cc
++++ b/src/server/mozc_server.cc
+@@ -29,7 +29,7 @@
+ 
+ #include "server/mozc_server.h"
+ 
+-#include <bit>
++#include <cstdlib>
+ #include <memory>
+ #include <string>
+ 
+@@ -62,11 +62,8 @@ void InitMozcAndMozcServer(const char *arg0, int *argc, char ***argv,
+                            bool remove_flags) {
+   mozc::SystemUtil::DisableIME();
+ 
+-  // Big endian is not supported. The storage for user history is endian
+-  // dependent. If we want to sync the data via network sync feature, we
+-  // will see some problems.
+-  static_assert(std::endian::native == std::endian::little,
+-                "Big endian is not supported.");
++  // Note: The storage for user history is stored in the host byte order, so it
++  // cannot be shared between little endian and big endian hosts.
+ #ifdef _WIN32
+   // http://msdn.microsoft.com/en-us/library/ms686227.aspx
+   // Make sure that mozc_server exits all after other processes.
+@@ -80,8 +77,9 @@ void InitMozcAndMozcServer(const char *arg0, int *argc, char ***argv,
+       mozc::RunLevel::GetRunLevel(mozc::RunLevel::SERVER);
+ 
+   if (run_level >= mozc::RunLevel::DENY) {
+-    LOG(FATAL) << "Do not execute Mozc server as high authority";
+-    return;
++    // Do not use LOG(FATAL), which leaves a core file on some platforms.
++    LOG(ERROR) << "Do not execute Mozc server as high authority";
++    std::exit(EXIT_FAILURE);
+   }
+ 
+   mozc::InitMozc(arg0, argc, argv);

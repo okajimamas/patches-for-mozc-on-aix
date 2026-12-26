@@ -1,0 +1,4 @@
+{
+  global: im_module_*;
+  local: *;
+};

@@ -1,0 +1,65 @@
+diff --git a/third_party/abseil-cpp/absl/status/status.cc b/third_party/abseil-cpp/absl/status/status.cc
+index f219933..13bdc59 100644
+--- a/third_party/abseil-cpp/absl/status/status.cc
++++ b/third_party/abseil-cpp/absl/status/status.cc
+@@ -302,7 +302,9 @@ StatusCode ErrnoToStatusCode(int error_number) {
+ #endif
+     case EROFS:  // Read only file system
+       return StatusCode::kPermissionDenied;
++#if ENOTEMPTY != EEXIST  // They are the same on AIX
+     case ENOTEMPTY:   // Directory not empty
++#endif
+     case EISDIR:      // Is a directory
+     case ENOTDIR:     // Not a directory
+     case EADDRINUSE:  // Address already in use
+diff --git a/third_party/protobuf/src/google/protobuf/generated_message_tctable_decl.h b/third_party/protobuf/src/google/protobuf/generated_message_tctable_decl.h
+index 06c93ff..182f0b6 100644
+--- a/third_party/protobuf/src/google/protobuf/generated_message_tctable_decl.h
++++ b/third_party/protobuf/src/google/protobuf/generated_message_tctable_decl.h
+@@ -173,7 +173,15 @@ struct FieldAuxEnumData {};
+ // Small type card used by mini parse to handle map entries.
+ // Map key/values are very limited, so we can encode the whole thing in a single
+ // byte.
+-class MapTypeCard {
++// AIX allocates at least 4 bytes, aligned to 4 bytes, for bit-fields of any
++// type unless the class is packed. All the members here are bytes.
++#ifdef _AIX
++#define MOZC_AIX_PACKED __attribute__((packed))
++#else
++#define MOZC_AIX_PACKED
++#endif
++
++class MOZC_AIX_PACKED MapTypeCard {
+  public:
+   MapTypeCard() = default;
+   constexpr MapTypeCard(int number, WireFormatLite::WireType wiretype,
+@@ -264,7 +272,7 @@ constexpr MapTypeCard MakeMapTypeCard(int number,
+ }
+ 
+ // Aux entry for map fields.
+-struct MapAuxInfo {
++struct MOZC_AIX_PACKED MapAuxInfo {
+   MapTypeCard key_type_card;
+   MapTypeCard value_type_card;
+   // When off, we fall back to table->fallback to handle the parse. An example
+@@ -279,6 +287,7 @@ struct MapAuxInfo {
+   uint8_t value_is_validated_enum : 1;
+ };
+ static_assert(sizeof(MapAuxInfo) <= 8, "");
++#undef MOZC_AIX_PACKED
+ 
+ // Base class for message-level table with info for the tail-call parser.
+ struct alignas(uint64_t) TcParseTableBase {
+diff --git a/third_party/protobuf/src/google/protobuf/port_def.inc b/third_party/protobuf/src/google/protobuf/port_def.inc
+index 7913f30..98f5731 100644
+--- a/third_party/protobuf/src/google/protobuf/port_def.inc
++++ b/third_party/protobuf/src/google/protobuf/port_def.inc
+@@ -577,7 +577,7 @@
+ #endif
+ #if defined(__GNUC__) && defined(__clang__) && !defined(__APPLE__) && \
+     !defined(_MSC_VER) && !defined(_WIN32) && !defined(__wasm__) &&   \
+-    !defined(__EMSCRIPTEN__)
++    !defined(__EMSCRIPTEN__) && !defined(_AIX)
+ #define PROTOBUF_DESCRIPTOR_WEAK_MESSAGES_ALLOWED
+ #endif
+ 
