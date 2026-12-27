@@ -28,7 +28,9 @@ Name:           mozc-unofficial
 Version:        3.35.6354
 Release:        2
 Summary:        Japanese input method for GTK 3 applications (unofficial AIX port of Mozc)
-License:        BSD-3-Clause AND BSD-2-Clause AND MIT AND Apache-2.0 AND (Apache-2.0 WITH LLVM-exception) AND NAIST-2003 AND Unicode-3.0
+# LicenseRef-Public-Domain is the Okinawa dictionary. LicenseRef-Japan-Post is the postal code data, on
+# which Japan Post claims no copyright. Both texts are in licenses/dictionary.txt of the source.
+License:        BSD-3-Clause AND BSD-2-Clause AND MIT AND Apache-2.0 AND (Apache-2.0 WITH LLVM-exception) AND NAIST-2003 AND Unicode-3.0 AND LicenseRef-Public-Domain AND LicenseRef-Japan-Post
 URL:            https://github.com/google/mozc
 Group:          User Interface/X
 Vendor:         %{vendor}

@@ -8,7 +8,7 @@ okajimamas.
 |---|---|---|
 | `patches/*.patch` | Changes to Mozc. The quoted lines are from Mozc | [BSD-3-Clause](licenses/mozc.txt), Copyright 2010-2021, Google Inc. The changes are under the license of this repository |
 | `src/unix/gtk3/key_translator.cc` | Based on `unix/ibus/key_translator.cc` of Mozc. The table for kana input is copied from it | BSD-3-Clause, Copyright 2010-2021, Google Inc., see the file |
-| `src/aix/third_party.patch` | Changes to Abseil and Protocol Buffers. The quoted lines are from them | [Apache-2.0](licenses/abseil-cpp.txt) and [BSD-3-Clause](licenses/protobuf.txt) |
+| `src/aix/third_party.patch` | Changes to Abseil and Protocol Buffers. The quoted lines are from them | Abseil: [Apache-2.0](licenses/abseil-cpp.txt), Copyright 2019 The Abseil Authors. Protocol Buffers: [BSD-3-Clause](licenses/protobuf.txt), Copyright 2008 Google Inc. |
 | `src/aix/smoke_test_expected.txt` | Output of the conversion test. The words in it come from the dictionary and the other data of Mozc | [The licenses of Mozc and its dictionary](licenses/mozc.txt) |
 | `src/aix/licenses/libcxx.txt`, `unicode.txt` | License texts of LLVM and Unicode, for the packages | |
 
