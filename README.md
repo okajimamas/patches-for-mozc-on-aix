@@ -53,6 +53,8 @@ These parts were written by others, and not by Claude Code:
 - the lines of Mozc, Abseil and Protocol Buffers that the patches quote
 - the table for kana input in `src/unix/gtk3/key_translator.cc`. It is copied from
   `unix/ibus/key_translator.cc` of Mozc, which the rest of the file is also based on
+- the words in `src/aix/smoke_test_expected.txt`, the output of the conversion test. They come from the
+  dictionary and the other data of Mozc
 - the license texts of the originals
 
 ## What is here
