@@ -26,7 +26,7 @@
 
 Name:           mozc-unofficial
 Version:        3.35.6354
-Release:        2
+Release:        3
 Summary:        Japanese input method for GTK 3 applications (unofficial AIX port of Mozc)
 # LicenseRef-Public-Domain is the Okinawa dictionary. LicenseRef-Japan-Post is the postal code data, on
 # which Japan Post claims no copyright. Both texts are in licenses/dictionary.txt of the source.
@@ -124,6 +124,10 @@ fi
 %{immodule}
 
 %changelog
+* Mon Dec 28 2026 Unofficial build - 3.35.6354-3
+- Build from the published source
+- Correct and complete the license notices
+
 * Sat Dec 26 2026 Unofficial build - 3.35.6354-2
 - Add desktop menu entries and icons
 - Start the server when the settings are opened
